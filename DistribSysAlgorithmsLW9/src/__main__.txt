@@ -1,0 +1,223 @@
+
+import time
+import random
+import string
+
+from bloom_filter.filter_logic import BloomFilter 
+
+def generate_random_strings(count: int, length: int = 10) -> list[str]:
+    """Допоміжна функція для генерації випадкових рядків."""
+    chars = string.ascii_letters + string.digits
+    return [''.join(random.choices(chars, k=length)) for _ in range(count)]
+
+def run_tests():
+    print("=== Запуск тестування Bloom Filter ===\n")
+    
+    # Тест 1: Перевірка ініціалізації математичних параметрів
+    print("[Тест 1] Ініціалізація параметрів (n=50000, p=0.05)")
+    bf1 = BloomFilter(50000, 0.05)
+    # Згідно з формулою m ≈ 311743, k ≈ 4
+    print(f"  Очікувано: m ~ 311762, k ~ 4")
+    print(f"  Фактично:  m = {bf1.m}, k = {bf1.k}")
+    assert bf1.m == 311762, "Помилка обчислення m"
+    assert bf1.k == 4, "Помилка обчислення k"
+    print("  + Пройдено\n")
+
+    # Тест 2: Нуль хибнонегативних результатів (Zero False Negatives)
+    print("[Тест 2] Відсутність хибнонегативних результатів")
+    bf2 = BloomFilter(20000, 0.01)
+    dataset = generate_random_strings(20000)
+    for item in dataset:
+        bf2.add(item)
+    
+    false_negatives = sum(1 for item in dataset if not bf2.might_contain(item))
+    print(f"  Хибнонегативних результатів: {false_negatives}")
+    assert false_negatives == 0, "Знайдено хибнонегативні результати!"
+    print("  + Пройдено\n")
+
+    # Тест 3: Очищення фільтра (Clear Operation)
+    print("[Тест 3] Перевірка операції clear()")
+    bf2.clear()
+    cleared_fp = bf2.current_fp_rate()
+    cleared_count = bf2._count_set_bits()
+    print(f"  Встановлених бітів після clear: {cleared_count}")
+    assert cleared_count == 0, "Фільтр не очистився"
+    assert bf2.insertions == 0, "Лічильник не скинуто"
+    print("  + Пройдено\n")
+
+    # Тест 4: Емпіричний FP-рейт (Вимір на незалежних даних)
+    print("[Тест 4] Вимірювання False Positive Rate")
+    n_items = 10000
+    p_target = 0.02
+    bf4 = BloomFilter(n_items, p_target)
+    
+    train_data = set(generate_random_strings(n_items))
+    for item in train_data:
+        bf4.add(item)
+        
+    test_data = set(generate_random_strings(50000))
+    # Видаляємо з тестових даних ті, що могли випадково згенеруватись у тренувальних
+    test_data = list(test_data - train_data) 
+    
+    false_positives = sum(1 for item in test_data if bf4.might_contain(item))
+    empirical_fp = false_positives / len(test_data)
+    
+    print(f"  Цільовий FP: {p_target:.4f}")
+    print(f"  Теоретичний FP: {bf4.theoretical_fp_rate():.4f}")
+    print(f"  Емпіричний FP: {empirical_fp:.4f}")
+    # Даємо допуск 2x від цільового через випадковість хешування
+    assert empirical_fp <= (p_target * 2), "Емпіричний FP занадто високий"
+    print("  + Пройдено\n")
+
+    # Тест 5: Екстремальне переповнення (Saturation Test 5x)
+    print("[Тест 5] Деградація при 5-кратному переповненні")
+    bf5 = BloomFilter(1000, 0.01) # Розраховано на 1000
+    overload_data = generate_random_strings(5000) # Вставляємо 5000
+    for item in overload_data:
+        bf5.add(item)
+    
+    fn_count = sum(1 for item in overload_data if not bf5.might_contain(item))
+    print(f"  Встановлено бітів: {bf5._count_set_bits()} з {bf5.m}")
+    print(f"  FP при переповненні (поточний розрахунковий): {bf5.current_fp_rate():.4f}")
+    assert fn_count == 0, "При переповненні з'явились хибнонегативні!"
+    print("  ✓ Пройдено (FN = 0, FP прогнозовано зріс)\n")
+
+    # Тест 6: Навантажувальний стрес-тест (100 000 елементів)
+    print("[Тест 6] Стрес-тест на 100 000 елементів")
+    bf_stress = BloomFilter(100000, 0.001) # p = 0.1%
+    stress_train = generate_random_strings(100000)
+    stress_test = generate_random_strings(100000)
+    
+    start_add = time.time()
+    for item in stress_train:
+        bf_stress.add(item)
+    add_time = time.time() - start_add
+    
+    start_lookup = time.time()
+    fp_stress = sum(1 for item in stress_test if bf_stress.might_contain(item))
+    lookup_time = time.time() - start_lookup
+    
+    print(f"  Час вставлення 100k: {add_time:.3f} сек")
+    print(f"  Час пошуку 100k: {lookup_time:.3f} сек")
+    print(f"  Фактичний FP: {fp_stress / 100000:.4f} (Цільовий: 0.001)")
+    print("  + Пройдено\n")
+
+    print("=== Всі тести успішно пройдено! ===")
+
+import math
+
+def run_advanced_tests():
+    print("=== Запуск Розширених Тестів (7 кейсів) ===\n")
+    
+    # 1. Ідемпотентність
+    print("[Тест 1] Ідемпотентність (багаторазове додавання дублікатів)")
+    bf1 = BloomFilter(100, 0.01)
+    bf1.add("ukraine")
+    bits_after_first = bf1._count_set_bits()
+    
+    # Додаємо той самий елемент ще 1000 разів
+    for _ in range(1000):
+        bf1.add("ukraine")
+    
+    assert bf1._count_set_bits() == bits_after_first, "Дублікати змінили кількість бітів!"
+    print("  ✓ Пройдено (стан не змінюється при дублікатах)\n")
+
+    # 2. Детермінованість
+    print("[Тест 2] Детермінованість стану")
+    bf2_a = BloomFilter(500, 0.05)
+    bf2_b = BloomFilter(500, 0.05)
+    
+    test_data = generate_random_strings(100)
+    for item in test_data:
+        bf2_a.add(item)
+        bf2_b.add(item)
+        
+    assert bf2_a.bit_array == bf2_b.bit_array, "Фільтри з однаковими даними мають різні біти!"
+    print("  ✓ Пройдено (алгоритм строго детермінований)\n")
+
+    # 3. Граничні значення та Unicode
+    print("[Тест 3] Робота з крайовими рядками та Unicode")
+    bf3 = BloomFilter(100, 0.01)
+    edge_cases = [
+        "",                     # порожній рядок
+        " ",                    # пробіл
+        "A" * 10000,            # дуже довгий рядок
+        "🇺🇦 AI & ML",           # емодзі та спецсимволи
+        "\x00\x01\n\t"          # керівні символи
+    ]
+    for item in edge_cases:
+        bf3.add(item)
+        
+    for item in edge_cases:
+        assert bf3.might_contain(item), f"Не знайдено крайовий випадок: {item}"
+    print("  ✓ Пройдено (усі специфічні рядки оброблені коректно)\n")
+
+    # 4. Лавинний ефект (Avalanche Effect)
+    print("[Тест 4] Лавинний ефект для схожих ключів")
+    bf4 = BloomFilter(10000, 0.01) # k = 7
+    bf4.add("user_123")
+    bf4.add("user_124")
+    
+    # Якщо хеші хороші, ці 2 елементи встановлять близько 14 різних бітів (2 * k)
+    # Якщо погані (колізія) - біти накладуться.
+    set_bits = bf4._count_set_bits()
+    assert set_bits >= 12, f"Замало унікальних бітів ({set_bits}), можлива колізія схожих рядків!"
+    print(f"  ✓ Пройдено (Встановлено бітів: {set_bits} з 14 можливих)\n")
+
+    # 5. Теоретичне заповнення пам'яті (Fill Rate)
+    print("[Тест 5] Відповідність математичному очікуванню заповнення")
+    n_items = 1000
+    bf5 = BloomFilter(n_items, 0.01)
+    for _ in range(n_items):
+        bf5.add(''.join(random.choices(string.ascii_letters, k=8)))
+        
+    # Теоретичне заповнення: 1 - e^(-k*n/m)
+    expected_fill_ratio = 1 - math.exp(- (bf5.k * n_items) / bf5.m)
+    actual_fill_ratio = bf5._count_set_bits() / bf5.m
+    
+    # Допускаємо відхилення не більше 5%
+    difference = abs(expected_fill_ratio - actual_fill_ratio)
+    print(f"  Очікувано заповнено: ~{expected_fill_ratio:.1%}")
+    print(f"  Фактично заповнено:   {actual_fill_ratio:.1%}")
+    assert difference < 0.05, "Аномальний розподіл бітів у масиві!"
+    print("  ✓ Пройдено\n")
+
+    # 6. Мінімальні параметри (Tiny Filter)
+    print("[Тест 6] Робота з мінімальними/екстремальними параметрами")
+    # Фільтр на 1 елемент з імовірністю помилки 50%
+    bf6 = BloomFilter(1, 0.5) 
+    bf6.add("only_item")
+    assert bf6.might_contain("only_item"), "FN у мікро-фільтрі"
+    print(f"  Параметри мікро-фільтра: m={bf6.m}, k={bf6.k}")
+    assert bf6.m > 0 and bf6.k > 0, "Параметри обчислилися як 0 або від'ємні!"
+    print("  ✓ Пройдено\n")
+
+    # 7. Монотонне зростання FP (FP Growth Curve)
+    print("[Тест 7] Монотонне зростання ймовірності FP")
+    bf7 = BloomFilter(4000, 0.05)
+    fp_rates = []
+    
+    test_words = generate_random_strings(10000)
+    
+    # Робимо 4 кроки по 1000 елементів (25%, 50%, 75%, 100% заповнення)
+    for step in range(4):
+        for i in range(1000):
+            bf7.add(''.join(random.choices(string.ascii_letters, k=6)))
+            
+        # Вимірюємо FP на 10000 незалежних словах
+        fp_count = sum(1 for w in test_words if bf7.might_contain(w))
+        fp_rates.append(fp_count / len(test_words))
+        print(f"  Заповнення {(step+1)*25}% -> Емпіричний FP: {fp_rates[-1]:.4f}")
+
+    # Перевіряємо, що кожне наступне значення більше за попереднє
+    for i in range(1, len(fp_rates)):
+        assert fp_rates[i] > fp_rates[i-1], "FP рейт не зростає монотонно!"
+    print("  ✓ Пройдено (Деградація відбувається передбачувано)\n")
+
+    print("=== Усі 7 нових тестів успішно пройдено! ===")
+
+
+if __name__ == "__main__":
+    run_advanced_tests()
+
+    # run_tests()
